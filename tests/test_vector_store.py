@@ -85,3 +85,54 @@ def test_unicode_text_survives_save(tmp_path):
     store.add([Chunk("|A ∪ B| = |A| + |B| − |A ∩ B|", "d.pdf", 1, 0)], unit(np.ones((1, DIM))))
     store.save(tmp_path)
     assert VectorStore.load(tmp_path).chunks[0].text == "|A ∪ B| = |A| + |B| − |A ∩ B|"
+
+
+# ---------- multi-query search (Reciprocal Rank Fusion) ----------
+
+def test_search_many_with_one_query_matches_search():
+    store, vectors = make_store()
+    q = vectors[5]
+    assert [r.chunk.chunk_id for r in store.search_many(q[None, :], k=5)] == \
+           [r.chunk.chunk_id for r in store.search(q, k=5)]
+
+
+def test_search_many_keeps_each_querys_best_match():
+    # Two very different queries: each one's exact match must survive fusion,
+    # even though both are compared on different "scales".
+    store, vectors = make_store()
+    results = store.search_many(np.stack([vectors[2], vectors[11]]), k=2)
+    assert {r.chunk.chunk_id for r in results} == {2, 11}
+
+
+def test_search_many_reports_best_cosine_score():
+    # Ranking is by fused rank, but each result's score is its best raw
+    # cosine similarity over the queries (so the relevance threshold works).
+    store, vectors = make_store()
+    query_vectors = np.stack([vectors[4], unit(np.ones(DIM))])
+    for r in store.search_many(query_vectors, k=len(store)):
+        expected = (store.vectors[r.chunk.chunk_id] @ query_vectors.T).max()
+        assert r.score == pytest.approx(float(expected), abs=1e-6)
+
+
+def test_search_many_is_round_robin_over_queries():
+    # Query A ranks a1 > a2 > ...; query B ranks b1 > b2 > ... (disjoint).
+    # Result must alternate a1, b1, a2, b2 - neither query can crowd out the
+    # other, whatever their score scales.
+    store = VectorStore(2)
+    vecs = unit(np.array([[1, 0.01], [1, 0.2], [0.01, 1], [0.2, 1]], dtype=np.float32))
+    store.add([Chunk(t, "d.pdf", 1, i) for i, t in enumerate(["a1", "a2", "b1", "b2"])], vecs)
+    queries = unit(np.array([[1, 0], [0, 1]], dtype=np.float32))
+    assert [r.chunk.text for r in store.search_many(queries, k=4)] == ["a1", "b1", "a2", "b2"]
+
+
+def test_search_many_skips_duplicates():
+    store, vectors = make_store()
+    results = store.search_many(np.stack([vectors[3], vectors[3]]), k=3)
+    ids = [r.chunk.chunk_id for r in results]
+    assert len(ids) == len(set(ids)) == 3 and ids[0] == 3
+
+
+def test_search_many_edge_cases():
+    store, _ = make_store()
+    assert store.search_many(np.empty((0, DIM)), k=3) == []
+    assert VectorStore(DIM).search_many(unit(np.ones((1, DIM))), k=3) == []

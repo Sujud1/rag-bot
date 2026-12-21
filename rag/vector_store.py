@@ -35,6 +35,8 @@ class VectorStore:
         self.model_name = model_name
         self.vectors = np.empty((0, dim), dtype=np.float32)
         self.chunks: list[Chunk] = []
+        # Relevance threshold calibrated for this index (see calibration.py).
+        self.min_score: float | None = None
 
     def __len__(self) -> int:
         return len(self.chunks)
@@ -65,6 +67,38 @@ class VectorStore:
         top = top[np.argsort(-scores[top])]
         return [SearchResult(self.chunks[i], float(scores[i])) for i in top]
 
+    def search_many(self, query_vectors: np.ndarray, k: int = 4) -> list[SearchResult]:
+        """Multi-query search, merged round-robin.
+
+        Used with [rewritten question, original question]: take query 1's
+        best chunk, then query 2's best, then query 1's 2nd best, ... skipping
+        duplicates, until we have k. Every phrasing is guaranteed its top
+        matches, which is what we want when ONE of them may be poor:
+        - merging by max score fails because a rewrite stuffed with topic words
+          scores ~0.7 on generic chunks and drowns out a precise 0.45 match;
+        - Reciprocal Rank Fusion fails the other way: it rewards agreement, so
+          a chunk ranked 1st by a good rewrite but 50th by a vague original
+          loses to mediocre chunks both rank ~5th. (Both measured on our evals.)
+        The returned score is the chunk's best cosine similarity, so the
+        relevance threshold keeps its meaning.
+        """
+        query_vectors = np.atleast_2d(np.asarray(query_vectors, dtype=np.float32))
+        if len(self) == 0 or k <= 0 or query_vectors.shape[0] == 0:
+            return []
+        scores = self.vectors @ query_vectors.T  # (n_chunks, n_queries)
+        rankings = [np.argsort(-col) for col in scores.T]  # best first, per query
+        best = scores.max(axis=1)
+        picked: list[int] = []
+        k = min(k, len(self))
+        for depth in range(len(self)):
+            for ranking in rankings:
+                i = int(ranking[depth])
+                if i not in picked:
+                    picked.append(i)
+                if len(picked) == k:
+                    return [SearchResult(self.chunks[j], float(best[j])) for j in picked]
+        return [SearchResult(self.chunks[j], float(best[j])) for j in picked]
+
     def save(self, directory: str | Path) -> None:
         """Save as two plain files: vectors.npy (numbers) + chunks.json (text)."""
         directory = Path(directory)
@@ -73,6 +107,7 @@ class VectorStore:
         meta = {
             "dim": self.dim,
             "model_name": self.model_name,
+            "min_score": self.min_score,
             "chunks": [asdict(c) for c in self.chunks],
         }
         (directory / CHUNKS_FILE).write_text(
@@ -88,7 +123,11 @@ class VectorStore:
             [Chunk(**c) for c in meta["chunks"]],
             np.load(directory / VECTORS_FILE),
         )
+        store.min_score = meta.get("min_score")  # absent in older indexes
         return store
+
+    def doc_names(self) -> list[str]:
+        return sorted({c.source for c in self.chunks})
 
     @staticmethod
     def exists(directory: str | Path) -> bool:

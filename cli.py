@@ -1,9 +1,13 @@
-"""Step 8: command-line interface.
+"""Command-line interface.
 
     python cli.py ingest data/sample.pdf     # build the index (no API key needed)
     python cli.py ingest data/               # every PDF in a folder
     python cli.py ask "What is a derangement?"
-    python cli.py chat                       # interactive Q&A loop
+    python cli.py chat                       # interactive chat with memory
+
+Debugging tools (no API key needed):
+    python cli.py search "What are the main results?"   # top-k chunks + scores
+    python cli.py inspect data/sample.pdf --page 1       # extracted page text
 """
 
 from __future__ import annotations
@@ -13,7 +17,9 @@ import glob
 import sys
 from pathlib import Path
 
+from rag.conversation import Turn
 from rag.llm import LLMError
+from rag.pdf_loader import load_pdf
 from rag.pipeline import Answer, RAGPipeline
 
 
@@ -39,9 +45,13 @@ def expand_paths(args: list[str]) -> list[Path]:
 
 def format_answer(answer: Answer) -> str:
     lines = [answer.text]
-    if answer.cited_sources:
-        lines.append("\nSources:")
-        for n, r in answer.cited_sources:
+    if answer.kind == "summary" and answer.cited_pages:
+        lines.append(f"\n(Summary of the whole document; pages cited: {', '.join(map(str, answer.cited_pages))})")
+    elif answer.sources:
+        # Show what the answer cites; if it cited nothing, show everything it was given.
+        cited = answer.cited_sources or list(enumerate(answer.sources, start=1))
+        lines.append("\nSources:" if answer.cited_sources else "\nPassages consulted:")
+        for n, r in cited:
             lines.append(f"  [{n}] {r.chunk.source}, page {r.chunk.page_num} (similarity {r.score:.2f})")
     return "\n".join(lines)
 
@@ -63,9 +73,32 @@ def cmd_ask(pipeline: RAGPipeline, args) -> None:
     print(format_answer(pipeline.ask(args.question)))
 
 
+def cmd_search(pipeline: RAGPipeline, args) -> None:
+    """Retrieval only, no LLM: see exactly what the bot would be given."""
+    require_index(pipeline)
+    threshold = pipeline.min_score
+    print(f"relevance threshold: {threshold:.3f}  (chunks below it are ignored)\n")
+    for i, r in enumerate(pipeline.retrieve(args.question), start=1):
+        mark = "ok " if r.score >= threshold else "LOW"
+        print(f"{mark} [{i}] {r.score:.3f}  {r.chunk.source} p.{r.chunk.page_num}  (chunk {r.chunk.chunk_id})")
+        print("      " + r.chunk.text[:args.chars].replace("\n", " ") + "\n")
+
+
+def cmd_inspect(pipeline: RAGPipeline, args) -> None:
+    """Print the text we extracted from a PDF page (check extraction quality)."""
+    pages = {p.page_num: p for p in load_pdf(args.pdf)}
+    wanted = [args.page] if args.page else sorted(pages)
+    for n in wanted:
+        if n not in pages:
+            raise SystemExit(f"Page {n} has no extractable text (or doesn't exist).")
+        print(f"===== {pages[n].source} | page {n} | {len(pages[n].text)} chars =====")
+        print(pages[n].text + "\n")
+
+
 def cmd_chat(pipeline: RAGPipeline, args) -> None:
     require_index(pipeline)
-    print(f"Loaded {len(pipeline.store)} chunks. Ask a question (or 'exit').")
+    print(f"Loaded {len(pipeline.store)} chunks. Ask a question, ask for a summary, or type 'exit'.")
+    history: list[Turn] = []
     while True:
         try:
             question = input("\nYou: ").strip()
@@ -77,7 +110,10 @@ def cmd_chat(pipeline: RAGPipeline, args) -> None:
         if not question:
             continue
         try:
-            print("\nBot: " + format_answer(pipeline.ask(question)))
+            answer = pipeline.ask(question, history)
+            print("\nBot: " + format_answer(answer))
+            # Remember the exchange so follow-ups ("and why?") make sense.
+            history += [Turn("user", question), Turn("assistant", answer.text)]
         except LLMError as e:
             # A rate limit shouldn't kill the whole chat session.
             print(f"\n[error] {e}")
@@ -95,8 +131,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("question")
     p.set_defaults(func=cmd_ask)
 
-    p = sub.add_parser("chat", help="interactive chat")
+    p = sub.add_parser("chat", help="interactive chat (remembers the conversation)")
     p.set_defaults(func=cmd_chat)
+
+    p = sub.add_parser("search", help="debug: show retrieved chunks and scores (no LLM)")
+    p.add_argument("question")
+    p.add_argument("--chars", type=int, default=200, help="characters of each chunk to show")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("inspect", help="debug: show the extracted text of a PDF")
+    p.add_argument("pdf")
+    p.add_argument("--page", type=int, help="only this page (1-based)")
+    p.set_defaults(func=cmd_inspect)
     return parser
 
 

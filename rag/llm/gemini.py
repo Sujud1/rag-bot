@@ -42,11 +42,14 @@ class GeminiProvider(LLMProvider):
         self.max_retries = max_retries
         self._sleep = sleep
 
-    def generate(self, system: str, prompt: str) -> str:
+    def generate(self, system: str, prompt: str, json_mode: bool = False) -> str:
         from google.genai import errors, types
 
         config = types.GenerateContentConfig(
-            system_instruction=system, temperature=self.temperature
+            system_instruction=system,
+            temperature=self.temperature,
+            # JSON mode makes Gemini emit syntactically valid JSON only.
+            response_mime_type="application/json" if json_mode else None,
         )
         for attempt in range(self.max_retries + 1):
             try:

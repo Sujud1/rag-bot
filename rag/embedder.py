@@ -16,6 +16,15 @@ import numpy as np
 # Small, fast, runs on CPU, 384-dimensional output, free and offline.
 DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
+# Retrieval-trained models are "asymmetric": a short question and the long
+# passage that answers it are encoded differently, signalled by a prefix.
+# Using the wrong prefix (or none) silently degrades search quality.
+# model name -> (query prefix, passage prefix)
+PREFIXES: dict[str, tuple[str, str]] = {
+    "BAAI/bge-small-en-v1.5": ("Represent this sentence for searching relevant passages: ", ""),
+    "intfloat/multilingual-e5-small": ("query: ", "passage: "),
+}
+
 # Silence a harmless Hugging Face cache warning on Windows.
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
@@ -41,12 +50,9 @@ class Embedder:
         self.dim: int = self.model.get_embedding_dimension()
         # Tokens beyond this are silently ignored by the model!
         self.max_tokens: int = self.model.max_seq_length
+        self.query_prefix, self.passage_prefix = PREFIXES.get(model_name, ("", ""))
 
-    def embed(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
-        """Embed many texts -> float32 array of shape (len(texts), dim).
-
-        Each row has length 1 (normalize_embeddings=True).
-        """
+    def _encode(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
         if not texts:
             return np.empty((0, self.dim), dtype=np.float32)
         vectors = self.model.encode(
@@ -58,17 +64,24 @@ class Embedder:
         )
         return vectors.astype(np.float32)
 
-    def embed_query(self, text: str) -> np.ndarray:
-        """Embed one question -> vector of shape (dim,).
+    def embed(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
+        """Embed document passages -> float32 array (len(texts), dim).
 
-        MiniLM embeds questions and passages the same way. (Some models,
-        like E5, want a "query: " prefix - this is where it would go.)
+        Each row has length 1 (normalize_embeddings=True).
         """
-        return self.embed([text])[0]
+        return self._encode([self.passage_prefix + t for t in texts], batch_size)
+
+    def embed_queries(self, texts: list[str]) -> np.ndarray:
+        """Embed several questions (with the model's query prefix, if any)."""
+        return self._encode([self.query_prefix + t for t in texts])
+
+    def embed_query(self, text: str) -> np.ndarray:
+        """Embed one question -> vector of shape (dim,)."""
+        return self.embed_queries([text])[0]
 
     def count_tokens(self, text: str) -> int:
-        """How many tokens the model sees for `text` (incl. special tokens)."""
-        return len(self.model.tokenizer(text)["input_ids"])
+        """How many tokens the model sees for a passage (incl. prefix and special tokens)."""
+        return len(self.model.tokenizer(self.passage_prefix + text)["input_ids"])
 
 
 if __name__ == "__main__":

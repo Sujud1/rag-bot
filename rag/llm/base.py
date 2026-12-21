@@ -18,10 +18,12 @@ class LLMProvider(ABC):
     name: str = "base"
 
     @abstractmethod
-    def generate(self, system: str, prompt: str) -> str:
+    def generate(self, system: str, prompt: str, json_mode: bool = False) -> str:
         """Return the model's text reply.
 
         system: standing instructions (role, rules) - kept separate from the
                 user's content so the model treats them as higher priority.
         prompt: the actual request (here: sources + question).
+        json_mode: ask the provider to return a JSON object only (used by the
+                   message router). Callers still parse defensively.
         """

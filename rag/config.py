@@ -12,6 +12,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from rag.embedder import DEFAULT_MODEL
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -20,13 +22,21 @@ class Settings:
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    embedding_model: str = DEFAULT_MODEL
     chunk_size: int = 650
     chunk_overlap: int = 120
     top_k: int = 4
     # Chunks scoring below this cosine similarity are treated as irrelevant.
-    # Measured on the sample: unrelated questions <= 0.27, real ones >= 0.42.
-    min_score: float = 0.30
+    # None = "auto": use the threshold calibrated for each index at ingest
+    # time (see calibration.py). A number here overrides it everywhere.
+    min_score: float | None = None
     index_dir: Path = PROJECT_ROOT / "index"
+
+
+def _optional_float(value: str | None) -> float | None:
+    if value is None or value.strip().lower() in {"", "auto"}:
+        return None
+    return float(value)
 
 
 def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
@@ -38,9 +48,10 @@ def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
         llm_provider=os.getenv("LLM_PROVIDER", d.llm_provider).strip().lower(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", d.gemini_api_key).strip(),
         gemini_model=os.getenv("GEMINI_MODEL", d.gemini_model).strip(),
+        embedding_model=os.getenv("EMBEDDING_MODEL", d.embedding_model).strip(),
         chunk_size=int(os.getenv("CHUNK_SIZE", d.chunk_size)),
         chunk_overlap=int(os.getenv("CHUNK_OVERLAP", d.chunk_overlap)),
         top_k=int(os.getenv("TOP_K", d.top_k)),
-        min_score=float(os.getenv("MIN_SCORE", d.min_score)),
+        min_score=_optional_float(os.getenv("MIN_SCORE")),
         index_dir=Path(os.getenv("INDEX_DIR", d.index_dir)),
     )

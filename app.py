@@ -14,7 +14,8 @@ from pathlib import Path
 
 import streamlit as st
 
-from rag.config import PROJECT_ROOT
+from rag.config import PROJECT_ROOT, load_settings
+from rag.conversation import Turn
 from rag.embedder import Embedder
 from rag.llm import LLMError
 from rag.pipeline import Answer, RAGPipeline
@@ -25,15 +26,16 @@ st.set_page_config(page_title="PDF RAG Chatbot", page_icon="📄", layout="wide"
 
 
 @st.cache_resource(show_spinner="Loading embedding model...")
-def get_embedder() -> Embedder:
+def get_embedder(model_name: str) -> Embedder:
     # Loading the model takes seconds; without caching it would reload on
     # every single interaction.
-    return Embedder()
+    return Embedder(model_name)
 
 
 def get_pipeline() -> RAGPipeline:
     if "pipeline" not in st.session_state:
-        pipeline = RAGPipeline(embedder=get_embedder())
+        settings = load_settings()
+        pipeline = RAGPipeline(settings, embedder=get_embedder(settings.embedding_model))
         # Reuse the index built by `python cli.py ingest`, if there is one.
         try:
             pipeline.load_index()
@@ -67,16 +69,33 @@ def save_uploads(uploads) -> list[Path]:
 
 def render_answer(answer: Answer) -> None:
     st.markdown(answer.text)
-    if not answer.used_llm:
-        st.caption("No passage was similar enough to the question, so the LLM was not called.")
-    if answer.cited_sources:
-        with st.expander(f"Sources ({len(answer.cited_sources)})"):
-            for n, r in answer.cited_sources:
+    if answer.kind == "not_found":
+        st.caption("No passage was similar enough to the question, so the LLM was not asked to answer.")
+    elif answer.kind == "summary" and answer.cited_pages:
+        st.caption(
+            "Summary of the whole document (map-reduce over all chunks) · pages cited: "
+            + ", ".join(map(str, answer.cited_pages))
+        )
+    elif answer.sources:
+        # Show what the answer cites; if it cited nothing, show all it was given.
+        cited = answer.cited_sources or list(enumerate(answer.sources, start=1))
+        label = "Sources" if answer.cited_sources else "Passages consulted"
+        with st.expander(f"{label} ({len(cited)})"):
+            for n, r in cited:
                 st.markdown(
                     f"**[{n}] {r.chunk.source}, page {r.chunk.page_num}**"
                     f" · similarity {r.score:.2f}"
                 )
                 st.text(r.chunk.text)
+
+
+def chat_history() -> list[Turn]:
+    """Earlier turns, so follow-ups like "and why?" can be understood."""
+    turns = []
+    for msg in st.session_state.messages[:-1]:  # all but the message just sent
+        text = msg["text"] if msg["role"] == "user" else msg["answer"].text
+        turns.append(Turn(msg["role"], text))
+    return turns
 
 
 pipeline = get_pipeline()
@@ -108,7 +127,10 @@ with st.sidebar:
 
 # ---------------- Main area: chat ----------------
 st.title("Chat with your PDFs")
-st.caption("Retrieval-Augmented Generation built from scratch: answers come only from your documents, with page citations.")
+st.caption(
+    "Retrieval-Augmented Generation built from scratch: ask questions, follow up, or ask for a summary, "
+    "in any language. Answers come only from your documents, with page citations."
+)
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -119,7 +141,7 @@ for msg in st.session_state.messages:
 
 ready = bool(pipeline.store and len(pipeline.store))
 question = st.chat_input(
-    "Ask a question about your documents" if ready else "Index a PDF first (see sidebar)",
+    "Ask a question, or ask for a summary" if ready else "Index a PDF first (see sidebar)",
     disabled=not ready,
 )
 if question:
@@ -128,8 +150,8 @@ if question:
         st.markdown(question)
     with st.chat_message("assistant"):
         try:
-            with st.spinner("Searching and thinking..."):
-                answer = pipeline.ask(question)
+            with st.spinner("Thinking..."):
+                answer = pipeline.ask(question, chat_history())
         except LLMError as e:
             st.error(str(e))
         else:

@@ -99,3 +99,12 @@ def test_settings_read_from_env_file(tmp_path, monkeypatch):
 def test_live_gemini_call():
     provider = get_provider(load_settings())
     assert "ok" in provider.generate("Reply with one word.", "Say OK.").lower()
+
+
+def test_json_mode_requests_json_output():
+    provider, models, _ = make(['{"intent": "chat"}'])
+    provider.generate("s", "p", json_mode=True)
+    assert models.calls[0][2].response_mime_type == "application/json"
+    provider, models, _ = make(["plain"])
+    provider.generate("s", "p")
+    assert models.calls[0][2].response_mime_type is None

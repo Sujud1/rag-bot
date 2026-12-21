@@ -1,0 +1,18 @@
+{
+  "pdf": "data/bastani-2025.pdf",
+  "description": "Bastani et al. (2025), 'Generative AI without guardrails can harm learning', PNAS 122:e2422633122. Not included in the repo (CC BY-NC-ND); download it from https://doi.org/10.1073/pnas.2422633122 and save it as data/bastani-2025.pdf to run this eval.",
+  "questions": [
+    {"question": "What method does the paper propose?", "pages": [1, 2, 3]},
+    {"question": "What are the main results?", "pages": [1, 2, 3, 4]},
+    {"question": "How many students took part in the experiment?", "pages": [1, 2]},
+    {"question": "Where was the study conducted?", "pages": [2, 7]},
+    {"question": "What is the difference between GPT Base and GPT Tutor?", "pages": [1, 2, 3]},
+    {"question": "How much did access to GPT-4 improve grades on the practice problems?", "pages": [1, 2, 4]},
+    {"question": "What happened to exam performance once the AI was taken away?", "pages": [1, 2, 4]},
+    {"question": "Why did students who used GPT Base do worse on the exam?", "pages": [1, 2, 5]},
+    {"question": "How often did GPT-4 make logical or arithmetic mistakes?", "pages": [5, 6]},
+    {"question": "Did students realize the AI was affecting how much they learned?", "pages": [2, 4]},
+    {"question": "What are the limitations of the study?", "pages": [7]},
+    {"question": "Where can I find the data and code?", "pages": [7, 8]}
+  ]
+}
