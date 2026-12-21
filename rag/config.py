@@ -23,6 +23,9 @@ class Settings:
     chunk_size: int = 650
     chunk_overlap: int = 120
     top_k: int = 4
+    # Chunks scoring below this cosine similarity are treated as irrelevant.
+    # Measured on the sample: unrelated questions <= 0.27, real ones >= 0.42.
+    min_score: float = 0.30
     index_dir: Path = PROJECT_ROOT / "index"
 
 
@@ -38,5 +41,6 @@ def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
         chunk_size=int(os.getenv("CHUNK_SIZE", d.chunk_size)),
         chunk_overlap=int(os.getenv("CHUNK_OVERLAP", d.chunk_overlap)),
         top_k=int(os.getenv("TOP_K", d.top_k)),
+        min_score=float(os.getenv("MIN_SCORE", d.min_score)),
         index_dir=Path(os.getenv("INDEX_DIR", d.index_dir)),
     )

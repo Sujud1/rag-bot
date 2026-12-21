@@ -1,14 +1,13 @@
-"""These tests load the real (small, local) embedding model once per run."""
+"""These tests use the real (small, local) embedding model."""
 
 import numpy as np
 import pytest
 
-from rag.embedder import Embedder
 
 
-@pytest.fixture(scope="module")
-def emb():
-    return Embedder()
+@pytest.fixture
+def emb(embedder):  # shared session fixture from conftest.py
+    return embedder
 
 
 def test_shape_dtype_and_unit_length(emb):

@@ -6,15 +6,12 @@ fails - before anyone notices bad answers from the chatbot.
 
 import pytest
 
-from rag.embedder import Embedder
-from rag.indexer import build_index
 from rag.retrieval_eval import evaluate, load_questions
 
 
-@pytest.fixture(scope="module")
-def setup():
-    embedder = Embedder()
-    return build_index(["data/sample.pdf"], embedder), embedder
+@pytest.fixture
+def setup(sample_store, embedder):  # shared fixtures from conftest.py
+    return sample_store, embedder
 
 
 def test_retrieval_quality_on_sample(setup):
