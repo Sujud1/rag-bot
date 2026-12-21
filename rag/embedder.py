@@ -26,7 +26,15 @@ class Embedder:
     def __init__(self, model_name: str = DEFAULT_MODEL):
         # Imported here (not at the top) because importing torch takes a few
         # seconds; code that never embeds shouldn't pay for it.
+        import huggingface_hub
+        import transformers
         from sentence_transformers import SentenceTransformer
+
+        # Keep the terminal clean: hide model-loading progress bars and
+        # informational warnings from the Hugging Face libraries.
+        transformers.logging.set_verbosity_error()
+        transformers.logging.disable_progress_bar()
+        huggingface_hub.utils.logging.set_verbosity_error()
 
         self.model_name = model_name
         self.model = SentenceTransformer(model_name)
