@@ -43,7 +43,7 @@ def _find_break(text: str, start: int, end: int, min_len: int) -> int:
     return end
 
 
-def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str]:
+def chunk_text(text: str, chunk_size: int = 650, overlap: int = 120) -> list[str]:
     """Split text into chunks of at most `chunk_size` chars, `overlap` shared.
 
     Sliding window: take up to chunk_size chars, move the cut back to a
@@ -83,7 +83,7 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str
 
 
 def chunk_pages(
-    pages: list[Page], chunk_size: int = 800, overlap: int = 150
+    pages: list[Page], chunk_size: int = 650, overlap: int = 120
 ) -> list[Chunk]:
     """Chunk every page, keeping each chunk's source file and page number."""
     chunks: list[Chunk] = []
