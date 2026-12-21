@@ -1,0 +1,25 @@
+# Virtual environment
+.venv/
+venv/
+
+# Secrets - NEVER commit this
+.env
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated vector index (rebuilt by `python cli.py ingest`)
+index/
+
+# PDFs: ignore everything in data/ except an explicitly allowed sample
+data/*
+!data/.gitkeep
+!data/sample.pdf
+
+# Editor / OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

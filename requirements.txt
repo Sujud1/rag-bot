@@ -1,0 +1,14 @@
+# PDF parsing
+pypdf>=5.0
+# Vector math
+numpy>=2.0
+# Local embedding model (pulls in PyTorch - large download)
+sentence-transformers>=3.0
+# LLM provider SDK
+google-genai>=1.0
+# Load settings/secrets from .env
+python-dotenv>=1.0
+# Web UI
+streamlit>=1.40
+# Tests
+pytest>=8.0
