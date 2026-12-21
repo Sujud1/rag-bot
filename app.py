@@ -1,0 +1,137 @@
+"""Step 9: Streamlit web UI.   Run:  streamlit run app.py
+
+Streamlit re-runs this whole script from top to bottom on every click or
+message. So anything that must survive between runs lives in
+st.session_state (per browser tab), and anything expensive to create is
+wrapped in @st.cache_resource (created once, shared by all tabs).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import tempfile
+from pathlib import Path
+
+import streamlit as st
+
+from rag.config import PROJECT_ROOT
+from rag.embedder import Embedder
+from rag.llm import LLMError
+from rag.pipeline import Answer, RAGPipeline
+
+SAMPLE_PDF = PROJECT_ROOT / "data" / "sample.pdf"
+
+st.set_page_config(page_title="PDF RAG Chatbot", page_icon="📄", layout="wide")
+
+
+@st.cache_resource(show_spinner="Loading embedding model...")
+def get_embedder() -> Embedder:
+    # Loading the model takes seconds; without caching it would reload on
+    # every single interaction.
+    return Embedder()
+
+
+def get_pipeline() -> RAGPipeline:
+    if "pipeline" not in st.session_state:
+        pipeline = RAGPipeline(embedder=get_embedder())
+        # Reuse the index built by `python cli.py ingest`, if there is one.
+        try:
+            pipeline.load_index()
+        except ValueError:
+            pass  # index from another embedding model: user can re-index
+        st.session_state.pipeline = pipeline
+        st.session_state.messages = []  # chat history: dicts with role/answer
+    return st.session_state.pipeline
+
+
+def index_files(pipeline: RAGPipeline, paths: list[Path]) -> None:
+    with st.spinner(f"Indexing {len(paths)} PDF(s)..."):
+        # save=False: web uploads live in this browser session only and
+        # don't overwrite the CLI's saved index on disk.
+        n = pipeline.ingest(paths, save=False)
+    st.session_state.messages = []
+    st.toast(f"Indexed {n} chunks")
+
+
+def save_uploads(uploads) -> list[Path]:
+    """Write uploaded files to a temp folder, keeping their real names
+    (so citations say 'lecture3.pdf', not a random temp name)."""
+    folder = Path(tempfile.mkdtemp(prefix="rag-uploads-"))
+    paths = []
+    for f in uploads:
+        path = folder / Path(f.name).name  # .name strips any directory parts
+        path.write_bytes(f.getvalue())
+        paths.append(path)
+    return paths
+
+
+def render_answer(answer: Answer) -> None:
+    st.markdown(answer.text)
+    if not answer.used_llm:
+        st.caption("No passage was similar enough to the question, so the LLM was not called.")
+    if answer.cited_sources:
+        with st.expander(f"Sources ({len(answer.cited_sources)})"):
+            for n, r in answer.cited_sources:
+                st.markdown(
+                    f"**[{n}] {r.chunk.source}, page {r.chunk.page_num}**"
+                    f" · similarity {r.score:.2f}"
+                )
+                st.text(r.chunk.text)
+
+
+pipeline = get_pipeline()
+
+# ---------------- Sidebar: documents + settings ----------------
+with st.sidebar:
+    st.header("📄 Documents")
+    uploads = st.file_uploader("Upload PDFs", type="pdf", accept_multiple_files=True)
+    if st.button("Index uploaded PDFs", disabled=not uploads, use_container_width=True):
+        index_files(pipeline, save_uploads(uploads))
+    if st.button("Use sample PDF", use_container_width=True):
+        index_files(pipeline, [SAMPLE_PDF])
+
+    store = pipeline.store
+    if store and len(store):
+        files = sorted({c.source for c in store.chunks})
+        st.success(f"{len(store)} chunks from {len(files)} file(s)")
+        st.caption(", ".join(files))
+    else:
+        st.info("No documents indexed yet.")
+
+    st.header("⚙️ Retrieval")
+    top_k = st.slider("Chunks per question (top-k)", 1, 10, pipeline.settings.top_k)
+    pipeline.settings = dataclasses.replace(pipeline.settings, top_k=top_k)
+    st.caption(f"LLM: {pipeline.settings.llm_provider} / {pipeline.settings.gemini_model}")
+
+    if st.button("Clear chat", use_container_width=True):
+        st.session_state.messages = []
+
+# ---------------- Main area: chat ----------------
+st.title("Chat with your PDFs")
+st.caption("Retrieval-Augmented Generation built from scratch: answers come only from your documents, with page citations.")
+
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        if msg["role"] == "user":
+            st.markdown(msg["text"])
+        else:
+            render_answer(msg["answer"])
+
+ready = bool(pipeline.store and len(pipeline.store))
+question = st.chat_input(
+    "Ask a question about your documents" if ready else "Index a PDF first (see sidebar)",
+    disabled=not ready,
+)
+if question:
+    st.session_state.messages.append({"role": "user", "text": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"):
+        try:
+            with st.spinner("Searching and thinking..."):
+                answer = pipeline.ask(question)
+        except LLMError as e:
+            st.error(str(e))
+        else:
+            render_answer(answer)
+            st.session_state.messages.append({"role": "assistant", "answer": answer})
