@@ -1,0 +1,12 @@
+[
+  {"question": "Who were the early mathematicians credited with the inclusion-exclusion principle?", "pages": [1]},
+  {"question": "In how many ways can letters be put into envelopes so that no letter is in its correct envelope?", "pages": [2, 3, 6]},
+  {"question": "How is the principle stated for the probability of a union of events?", "pages": [4]},
+  {"question": "What are the Bonferroni inequalities?", "pages": [4]},
+  {"question": "How can inclusion-exclusion count the proper colorings of a graph?", "pages": [6]},
+  {"question": "How many surjective functions are there from one finite set onto another?", "pages": [6, 7]},
+  {"question": "How do you count the integers up to n that share no common factor with n?", "pages": [7]},
+  {"question": "What are rook polynomials and permutations with forbidden positions?", "pages": [7]},
+  {"question": "What is the Dirichlet hyperbola method?", "pages": [8]},
+  {"question": "How can the principle be proved algebraically using indicator functions?", "pages": [8, 9]}
+]
