@@ -6,6 +6,7 @@
         chat      -> friendly reply, no document facts
         summary   -> map-reduce summary over ALL chunks, cited by page
         question  -> standalone query -> top-k chunks -> grounded answer [n]
+                     (-> optional check: is each claim backed by its sources?)
 
 The CLI and the Streamlit app are thin layers over this one class.
 """
@@ -20,6 +21,7 @@ from typing import Literal
 from rag.config import Settings, load_settings
 from rag.conversation import Route, Turn, route_message
 from rag.embedder import Embedder
+from rag.faithfulness import FaithfulnessReport, check_answer
 from rag.indexer import build_index
 from rag.llm import LLMProvider, get_provider
 from rag.prompts import SYSTEM_PROMPT, build_prompt, not_found
@@ -39,6 +41,7 @@ class Answer:
     used_llm: bool = True  # did the ANSWER step call the LLM? (routing aside)
     kind: AnswerKind = "answer"
     route: Route | None = None
+    check: FaithfulnessReport | None = None  # set when answer checking is on
 
     @property
     def cited_sources(self) -> list[tuple[int, SearchResult]]:
@@ -143,8 +146,16 @@ class RAGPipeline:
             keyword_weight=self.settings.keyword_weight,
         )
 
-    def ask(self, message: str, history: list[Turn] | None = None) -> Answer:
-        """Answer one chat message, using earlier turns to understand it."""
+    def ask(
+        self, message: str, history: list[Turn] | None = None, check: bool | None = None
+    ) -> Answer:
+        """Answer one chat message, using earlier turns to understand it.
+
+        check: verify the answer's claims against its sources (see
+        faithfulness.py). None = use the CHECK_ANSWERS setting.
+        """
+        if check is None:
+            check = self.settings.check_answers
         store = self._require_index()
         route = route_message(
             self.llm, message, history or [], store.doc_names(), self._doc_preview()
@@ -155,6 +166,8 @@ class RAGPipeline:
             answer = self.summarize(route.language, request=message)
         else:
             answer = self.answer_question(route.search_query, route.language, message)
+            if check and answer.kind == "answer":
+                answer.check = self.check(answer)
         answer.route = route
         return answer
 
@@ -171,6 +184,10 @@ class RAGPipeline:
         # Layer 2: the grounded prompt (answer from sources, cite, admit gaps).
         prompt = build_prompt(question, relevant, language, original_message)
         return Answer(self.llm.generate(SYSTEM_PROMPT, prompt), sources=relevant)
+
+    def check(self, answer: Answer) -> FaithfulnessReport:
+        """Is every claim in this answer backed by the sources it cites?"""
+        return check_answer(self.llm, answer.text, answer.sources)
 
     def summarize(self, language: str = "English", request: str = "Summarize the documents.") -> Answer:
         store = self._require_index()

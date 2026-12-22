@@ -87,6 +87,28 @@ def render_answer(answer: Answer) -> None:
                     f" · similarity {r.score:.2f}"
                 )
                 st.text(r.chunk.text)
+    if answer.check is not None:
+        render_check(answer.check)
+
+
+VERDICT_ICONS = {"supported": "✅", "partial": "🟡", "unsupported": "❌", "no_claim": "💬", "unchecked": "❔"}
+
+
+def render_check(report) -> None:
+    """Answer check: one line, plus each claim's verdict in an expander."""
+    score = report.score
+    if score is None:
+        st.caption("Answer check unavailable (the judge call failed).")
+        return
+    show = st.success if not report.problems else st.warning
+    show(f"Answer check: {report.summary()}", icon="🔎")
+    with st.expander("Claim-by-claim check"):
+        for c in report.claims:
+            cites = " ".join(f"[{n}]" for n in c.cited) or "no citation"
+            bad = f" · invalid citation {c.bad_citations}" if c.bad_citations else ""
+            st.markdown(f"{VERDICT_ICONS.get(c.verdict, '')} **{c.verdict}** ({cites}{bad}): {c.text}")
+            if c.reason:
+                st.caption(c.reason)
 
 
 def chat_history() -> list[Turn]:
@@ -119,7 +141,13 @@ with st.sidebar:
 
     st.header("⚙️ Retrieval")
     top_k = st.slider("Chunks per question (top-k)", 1, 10, pipeline.settings.top_k)
-    pipeline.settings = dataclasses.replace(pipeline.settings, top_k=top_k)
+    check = st.toggle(
+        "Check answers automatically",
+        value=pipeline.settings.check_answers,
+        help="After each answer, an LLM judge checks every claim against the cited passages "
+        "(one extra LLM call per answer).",
+    )
+    pipeline.settings = dataclasses.replace(pipeline.settings, top_k=top_k, check_answers=check)
     st.caption(f"LLM: {pipeline.settings.llm_provider} / {pipeline.settings.llm_model}")
 
     if st.button("Clear chat", use_container_width=True):

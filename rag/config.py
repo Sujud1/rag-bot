@@ -33,6 +33,8 @@ class Settings:
     keyword_weight: float = 0.15
     # Leave bibliography chunks out of the index (see references.py).
     skip_references: bool = True
+    # Check each answer's claims against its sources (one extra LLM call).
+    check_answers: bool = False
     # Chunks scoring below this cosine similarity are treated as irrelevant.
     # None = "auto": use the threshold calibrated for each index at ingest
     # time (see calibration.py). A number here overrides it everywhere.
@@ -75,6 +77,7 @@ def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
         top_k=int(os.getenv("TOP_K", d.top_k)),
         keyword_weight=float(os.getenv("KEYWORD_WEIGHT", d.keyword_weight)),
         skip_references=_bool(os.getenv("SKIP_REFERENCES"), d.skip_references),
+        check_answers=_bool(os.getenv("CHECK_ANSWERS"), d.check_answers),
         min_score=_optional_float(os.getenv("MIN_SCORE")),
         index_dir=Path(os.getenv("INDEX_DIR", d.index_dir)),
     )

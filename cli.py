@@ -4,6 +4,7 @@
     python cli.py ingest data/               # every PDF in a folder
     python cli.py ask "What is a derangement?"
     python cli.py chat                       # interactive chat with memory
+    python cli.py ask "..." --check          # also verify claims against the sources
 
 Debugging tools (no API key needed):
     python cli.py search "What are the main results?"   # top-k chunks + scores
@@ -53,6 +54,11 @@ def format_answer(answer: Answer) -> str:
         lines.append("\nSources:" if answer.cited_sources else "\nPassages consulted:")
         for n, r in cited:
             lines.append(f"  [{n}] {r.chunk.source}, page {r.chunk.page_num} (similarity {r.score:.2f})")
+    if answer.check is not None:
+        lines.append(f"\nCheck: {answer.check.summary()}")
+        for c in answer.check.problems:
+            issue = f"invalid citation {c.bad_citations}" if c.bad_citations else c.verdict
+            lines.append(f"  ! {issue}: {c.text[:110]}" + (f"  ({c.reason})" if c.reason else ""))
     return "\n".join(lines)
 
 
@@ -72,7 +78,7 @@ def cmd_ingest(pipeline: RAGPipeline, args) -> None:
 
 def cmd_ask(pipeline: RAGPipeline, args) -> None:
     require_index(pipeline)
-    print(format_answer(pipeline.ask(args.question)))
+    print(format_answer(pipeline.ask(args.question, check=args.check or None)))
 
 
 def cmd_search(pipeline: RAGPipeline, args) -> None:
@@ -112,13 +118,16 @@ def cmd_chat(pipeline: RAGPipeline, args) -> None:
         if not question:
             continue
         try:
-            answer = pipeline.ask(question, history)
+            answer = pipeline.ask(question, history, check=args.check or None)
             print("\nBot: " + format_answer(answer))
             # Remember the exchange so follow-ups ("and why?") make sense.
             history += [Turn("user", question), Turn("assistant", answer.text)]
         except LLMError as e:
             # A rate limit shouldn't kill the whole chat session.
             print(f"\n[error] {e}")
+
+
+CHECK_HELP = "check each answer's claims against its sources (one extra LLM call)"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,9 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ask", help="ask one question")
     p.add_argument("question")
+    p.add_argument("--check", action="store_true", help=CHECK_HELP)
     p.set_defaults(func=cmd_ask)
 
     p = sub.add_parser("chat", help="interactive chat (remembers the conversation)")
+    p.add_argument("--check", action="store_true", help=CHECK_HELP)
     p.set_defaults(func=cmd_chat)
 
     p = sub.add_parser("search", help="debug: show retrieved chunks and scores (no LLM)")

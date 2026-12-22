@@ -64,3 +64,15 @@ def test_summary_request_shows_pages_cited(start):
     at.chat_input[0].set_value("explain the file").run()
     assert not at.exception
     assert any("pages cited: 1, 4, 6" in c.value for c in at.caption)
+
+
+def test_answer_check_toggle_shows_verdicts(start):
+    llm = FakeLLM(reply="A derangement has no fixed points [1]. Euler named it [1].",
+                  verdicts=["supported", "unsupported"])
+    at, _ = start(llm)
+    use_sample(at)
+    at.toggle[0].set_value(True).run()
+    at.chat_input[0].set_value("What is a derangement?").run()
+    assert not at.exception
+    assert "judge" in llm.roles()
+    assert any("1/2 claims supported" in w.value for w in at.warning)

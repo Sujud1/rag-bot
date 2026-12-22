@@ -54,6 +54,7 @@ The key idea: the LLM never reads the whole PDF to answer a question. We **retri
 | 7. Prompt | [`rag/prompts.py`](rag/prompts.py) | Numbered sources with file and page. Rules: answer from the sources, cite them, say which part is missing, never add outside facts. |
 | 8. Summarize | [`rag/summarizer.py`](rag/summarizer.py) | Map step: summarize groups of about 12k characters in reading order, keeping `[p. N]` citations. Reduce step: combine them in the user's language. |
 | 9. Generate | [`rag/llm/`](rag/llm/) | An abstract `LLMProvider` interface with two implementations. `GeminiProvider` retries rate limits and overloads with its own exponential backoff. `ClaudeProvider` leaves retries to the Anthropic SDK and handles refusals with a server-side fallback model. |
+| 10. Check (optional) | [`rag/faithfulness.py`](rag/faithfulness.py) | Splits the answer into claims with their citations, flags citations to sources that don't exist, then one LLM-judge call labels each claim *supported*, *partial* or *unsupported* against its cited passages. |
 | Glue | [`rag/pipeline.py`](rag/pipeline.py) | `RAGPipeline.ingest()` and `RAGPipeline.ask(message, history)`. The CLI and web app are thin layers over this class. |
 
 ## Debugging a real paper: what went wrong and what fixed it
@@ -105,6 +106,31 @@ hit@4 stays at 100% in the chosen setup. Four lessons came out of it:
 - **Bibliography detection** counts citation signals per chunk. Normal text measured 0–3 and bibliographies 4–19. Only blocks of them are dropped, and the first chunk of a block is kept because it still holds the end of the real text (10 of 112 chunks dropped in the paper, 6 of 69 in the sample).
 
 The rewritten-question numbers move a few points between runs, because the router's rewrites vary. A near-identical earlier run gave 0.76 for the paper and 0.93 for the sample. The raw-question numbers are deterministic.
+
+### Checking answers automatically
+
+Retrieval evals show whether the right passages were *found*. [`rag/faithfulness.py`](rag/faithfulness.py) checks the other half: whether the answer then says **only what those passages support**. It works in two layers:
+
+1. **Free, deterministic checks.** The answer is split into claims (sentences and bullet points), each with its citations. A citation to a source that doesn't exist (`[7]` when 4 were shown) is flagged with no LLM involved.
+2. **An LLM judge.** One extra call sees the numbered sources and the numbered claims, and labels each claim *supported*, *partial*, *unsupported* or *no_claim* (for example, "the documents don't cover X"). Judging one short claim at a time against its cited passage is much more reliable than asking "is this answer good?".
+
+Turn it on with the sidebar toggle, `python cli.py ask "..." --check`, or `CHECK_ANSWERS=true`. Live results from `python -m rag.answer_eval` (Gemini answering and judging, all 22 questions):
+
+| Document | Answered | Faithfulness | Fully faithful answers | Claims with a citation |
+|---|---|---|---|---|
+| Paper (12 questions) | 12/12 | 96–98% | 11/12 | 85–90% |
+| Sample (10 questions) | 10/10 | 99% | 9/10 | 78% |
+
+The ranges come from two runs. The checker found two real kinds of problem:
+
+- **False "not covered" claims.** *"The provided sources do not mention where the data or replication materials are"* was flagged because source 2 names the GitHub repository. So the judge catches wrong statements about what's *missing*, not only invented facts.
+- **Uncited claims.** A formula line cited nothing and was cut off mid-formula, and it was judged *partial*. About 1 claim in 5 lacks a citation. Those claims are judged against all the sources shown, so they're still checked, but a reader can't see where they came from.
+
+Running this eval also exposed **two bugs in the Gemini provider**:
+- There was no request timeout, so one stalled connection froze the whole run.
+- The SDK's own retry loop (5 attempts, up to 60 s apart) ran inside ours, which could turn one bad request into about 40 minutes.
+
+Now there is a 60-second timeout, the SDK's retries are off, and our backoff loop is the only one. The eval also pauses between questions to stay under the free tier's 15 requests per minute.
 
 ## Design decisions (and the measurements behind them)
 
@@ -160,6 +186,7 @@ cp .env.example .env                 # Windows: copy .env.example .env
 python cli.py ingest data/sample.pdf          # or a folder: python cli.py ingest data/
 python cli.py ask "How can inclusion-exclusion count derangements?"
 python cli.py chat                            # conversation with memory; 'exit' to quit
+python cli.py ask "How many students took part?" --check   # also verify every claim
 ```
 
 A real session (answers shortened):
@@ -217,19 +244,21 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `650` / `120` | Chunk length and overlap in characters. Re-run `ingest` after changing them. |
 | `TOP_K` | `4` | Chunks given to the LLM per question. |
 | `KEYWORD_WEIGHT` | `0.15` | Weight of BM25 keyword matching in hybrid search. `0` = embeddings only. |
+| `CHECK_ANSWERS` | `false` | Check every answer's claims against its sources (one extra LLM call). Also a sidebar toggle in the web app and `--check` in the CLI. |
 | `SKIP_REFERENCES` | `true` | Leave bibliography chunks out of the index. Re-run `ingest` after changing it. |
 | `MIN_SCORE` | `auto` | Relevance threshold. `auto` calibrates it per index; a number overrides it. |
 
 ## Tests and evaluation
 
 ```bash
-python -m pytest                          # 142 tests, offline, no API calls (fake LLM)
+python -m pytest                          # 163 tests, offline, no API calls (fake LLM)
 RUN_LIVE=1 python -m pytest -k live       # optional: one real call to the configured provider
 python -m rag.retrieval_eval              # hit@k, MRR, scores vs. threshold, per question
 python -m rag.retrieval_eval --rewrite    # same, with questions rewritten by the LLM router
+python -m rag.answer_eval                 # end to end: answer every question, then check each claim
 ```
 
-The tests cover chunking edge cases, vector search against a brute-force reference, round-robin merging, threshold calibration, router parsing and its keyword fallback, map-reduce summaries, citation parsing, the pipeline, the CLI, and the Streamlit UI (via Streamlit's `AppTest`).
+The tests cover chunking edge cases, vector search against a brute-force reference, round-robin merging, threshold calibration, router parsing and its keyword fallback, map-reduce summaries, citation parsing, claim splitting and the answer judge, BM25 against a hand-computed score, reference detection, the pipeline, the CLI, and the Streamlit UI (via Streamlit's `AppTest`).
 
 The paper's eval ([`evals/bastani_questions.json`](evals/bastani_questions.json)) runs only if you add the paper yourself, because its license doesn't allow redistribution here. Download it from [doi.org/10.1073/pnas.2422633122](https://doi.org/10.1073/pnas.2422633122) and save it as `data/bastani-2025.pdf`.
 
@@ -250,7 +279,9 @@ rag-bot/
 │   ├── prompts.py         # grounded system prompt + numbered sources
 │   ├── summarizer.py      # map-reduce document summaries
 │   ├── pipeline.py        # RAGPipeline: ingest() and ask()
+│   ├── faithfulness.py    # automatic answer check: claims vs. cited sources
 │   ├── retrieval_eval.py  # hit@k / MRR / threshold evaluation
+│   ├── answer_eval.py     # end-to-end answer faithfulness evaluation
 │   ├── config.py          # settings from .env
 │   └── llm/               # LLMProvider interface + Gemini and Claude implementations
 ├── cli.py                 # terminal interface
@@ -266,6 +297,7 @@ rag-bot/
 - **No OCR.** Scanned PDFs contain images, not text. They are detected and reported, but not read.
 - **Reference skipping is a heuristic.** It's tuned on two documents: normal text had 0–3 citation signals per chunk, bibliographies 4–19. Its side effects: you can't ask about a specific reference, and an unusual citation style may slip through. Turn it off with `SKIP_REFERENCES=false`.
 - **Each message costs one extra LLM call** for routing, and a summary costs one call per ~12k characters plus one more. On Gemini's free tier, long sessions can hit the per-minute rate limit. The app retries with backoff and then shows a clear error.
+- **The answer check is an LLM judging an LLM.** Here it's even the same model, so it can share the answerer's blind spots. Treat its score as a smoke alarm, not a proof. Each check costs one extra call, so it's off by default.
 - **The router is an LLM.** Its rewrites vary slightly between runs, so `--rewrite` eval numbers move by a few points. The offline tests use the original questions and are deterministic.
 - **English-focused embeddings.** Questions in other languages work, because they're translated for search, but *documents* in other languages need a multilingual `EMBEDDING_MODEL`.
 - **Chunks never cross page boundaries.** This keeps citations exact, but a sentence that continues onto the next page gets split.
@@ -275,7 +307,7 @@ rag-bot/
 
 - A provider switch in the UI (today it's chosen in `.env`)
 - A reranker that keeps the passages *defining* a concept (the one I tried lost them; see above)
-- An answer-quality evaluation (faithfulness to the cited sources), alongside the retrieval evaluation
+- Check summaries too (today only question answers are checked), and use a second, different model as the judge
 
 ## Credits
 
