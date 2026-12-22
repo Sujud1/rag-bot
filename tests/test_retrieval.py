@@ -42,3 +42,30 @@ def test_paper_retrieval_quality(embedder):
 def test_off_topic_question_scores_below_calibrated_threshold(sample_store, embedder):
     best = sample_store.search(embedder.embed_query("Who is the CEO of Apple?"), k=1)[0]
     assert best.score < sample_store.min_score
+
+
+def test_metrics_are_computed_exactly():
+    """hit@1, hit@k and MRR on a toy index where we know every rank."""
+    import numpy as np
+
+    from rag.chunker import Chunk
+    from rag.vector_store import VectorStore
+
+    class OneHotEmbedder:  # question i -> unit vector i
+        def embed_queries(self, texts):
+            return np.stack([np.eye(3, dtype=np.float32)[int(t[-1])] for t in texts])
+
+    store = VectorStore(dim=3)
+    store.add([Chunk(f"c{i}", "d.pdf", page_num=i + 1, chunk_id=i) for i in range(3)],
+              np.eye(3, dtype=np.float32))
+    questions = [
+        {"question": "q0", "pages": [1]},  # best chunk is page 1 -> rank 1
+        {"question": "q1", "pages": [1]},  # best chunk is page 2; page 1 comes later
+        {"question": "q2", "pages": [9]},  # no chunk on page 9 -> miss
+    ]
+    report = evaluate(store, OneHotEmbedder(), questions, k=3, keyword_weight=0)
+    ranks = [r.rank for r in report.rows]
+    assert ranks[0] == 1 and ranks[1] in (2, 3) and ranks[2] is None
+    assert report.hit1 == pytest.approx(1 / 3)
+    assert report.hit_rate == pytest.approx(2 / 3)
+    assert report.mrr == pytest.approx((1 + 1 / ranks[1]) / 3)

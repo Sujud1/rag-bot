@@ -261,7 +261,7 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 ## Tests and evaluation
 
 ```bash
-python -m pytest                          # 163 tests, offline, no API calls (fake LLM)
+python -m pytest                          # 164 tests, offline, no API calls (fake LLM)
 RUN_LIVE=1 python -m pytest -k live       # optional: one real call to the configured provider
 python -m rag.retrieval_eval              # hit@k, MRR, scores vs. threshold, per question
 python -m rag.retrieval_eval --rewrite    # same, with questions rewritten by the LLM router
@@ -269,6 +269,26 @@ python -m rag.answer_eval                 # end to end: answer every question, t
 ```
 
 The tests cover chunking edge cases, vector search against a brute-force reference, round-robin merging, threshold calibration, router parsing and its keyword fallback, map-reduce summaries, citation parsing, claim splitting and the answer judge, BM25 against a hand-computed score, reference detection, the pipeline, the CLI, and the Streamlit UI (via Streamlit's `AppTest`).
+
+### Evaluation results
+
+**Retrieval** (`python -m rag.retrieval_eval`, k = 4). *hit@k* is the share of questions where a chunk from a correct page is among the top k. *MRR* (mean reciprocal rank) is the average of 1/rank of the first correct chunk, so 1.0 means always first.
+
+| Document | Questions | Query | hit@1 | hit@4 | MRR |
+|---|---|---|---|---|---|
+| Sample (Wikipedia, 10 pages) | 10 | as written | 90% | 100% | 0.95 |
+| Sample | 10 | rewritten by the router (`--rewrite`) | 70% | 100% | 0.83 |
+| Paper (PNAS, 8 pages) | 12 | as written | 67% | 100% | 0.82 |
+| Paper | 12 | rewritten by the router | 75% | 100% | 0.86 |
+
+**Answers** (`python -m rag.answer_eval`, an LLM judge checking each claim against its cited passages; see [Checking answers automatically](#checking-answers-automatically)):
+
+| Document | Answered | Faithfulness | Fully faithful | Claims with a citation |
+|---|---|---|---|---|
+| Sample | 10/10 | 99% | 9/10 | 78% |
+| Paper | 12/12 | 96–98% | 11/12 | 85–90% |
+
+Every eval question also scores above its index's calibrated relevance threshold (pass@threshold 100%), and the 20 unrelated calibration questions all score below it.
 
 The paper's eval ([`evals/bastani_questions.json`](evals/bastani_questions.json)) runs only if you add the paper yourself, because its license doesn't allow redistribution here. Download it from [doi.org/10.1073/pnas.2422633122](https://doi.org/10.1073/pnas.2422633122) and save it as `data/bastani-2025.pdf`.
 
