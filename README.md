@@ -78,6 +78,16 @@ The fixes, each checked with the evals:
 | Prompt allows partial answers and states what's missing | Partly covered questions get useful, cited answers |
 | Summary intent with map-reduce | "Explain the file" gives a structured, page-cited summary |
 
+**Re-checked live after all the changes** (`python cli.py ask ...` on the paper, with a calibrated threshold of 0.255). Every question is answered from the right pages:
+
+| Question | Before | Now: pages cited (similarity) |
+|---|---|---|
+| What method does the paper propose? | "couldn't find" | p. 2 (0.68), p. 2 (0.43) |
+| What are the main results? | "couldn't find" | p. 1 (0.75) |
+| How many students took part in the experiment? | answered | p. 2 (0.46): "nearly 1,000 students" |
+| What happened to exam performance once the AI was taken away? | answered | p. 4 (0.65), p. 1 (0.62) |
+| What are the limitations of the study? | answered | p. 7 (0.68), p. 7 (0.41) |
+
 How the merging strategy was chosen (all measured with `python -m rag.retrieval_eval --rewrite`):
 
 | Merge strategy | Paper hit@4 | Sample hit@4 | Problem |
