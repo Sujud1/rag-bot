@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+import httpx2 as httpx  # the HTTP library google-genai uses
+
 from rag.llm.base import LLMError, LLMProvider
 
 # HTTP codes worth retrying: rate limit (429) and temporary server trouble.
@@ -22,6 +24,7 @@ class GeminiProvider(LLMProvider):
         model: str,
         temperature: float = 0.2,
         max_retries: int = 3,
+        timeout_s: float = 60.0,
         client=None,  # injectable for tests
         sleep: Callable[[float], None] = time.sleep,  # injectable for tests
     ):
@@ -32,8 +35,19 @@ class GeminiProvider(LLMProvider):
             )
         if client is None:
             from google import genai
+            from google.genai import types
 
-            client = genai.Client(api_key=api_key)
+            # Without a timeout the SDK waits FOREVER on a stalled connection.
+            # And the SDK has its own retry loop (5 attempts, up to 60 s apart)
+            # which, nested inside ours, turned one bad request into ~40 min.
+            # So: a timeout, and attempts=1 so that OUR loop is the only one.
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    timeout=int(timeout_s * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         self.client = client
         self.model = model
         # Low temperature = less random word choice. For answering from
@@ -64,6 +78,12 @@ class GeminiProvider(LLMProvider):
                     self._sleep(2**attempt)
                     continue
                 raise LLMError(self._explain(e)) from e
+            except (httpx.TimeoutException, httpx.NetworkError) as e:
+                # A stalled or dropped connection: worth retrying, like a 503.
+                if attempt < self.max_retries:
+                    self._sleep(2**attempt)
+                    continue
+                raise LLMError("Gemini: no response from the API (timeout or network error) - retry shortly") from e
 
         text = (response.text or "").strip()
         if not text:

@@ -108,3 +108,20 @@ def test_json_mode_requests_json_output():
     provider, models, _ = make(["plain"])
     provider.generate("s", "p")
     assert models.calls[0][2].response_mime_type is None
+
+
+def test_timeouts_are_retried_then_reported():
+    import httpx2 as httpx
+
+    provider, models, sleeps = make([httpx.ReadTimeout("stalled"), "ok"])
+    assert provider.generate("s", "p") == "ok" and sleeps == [1]
+    provider, _, _ = make([httpx.ReadTimeout("stalled")] * 4)
+    with pytest.raises(LLMError, match="no response"):
+        provider.generate("s", "p")
+
+
+def test_real_client_has_a_request_timeout():
+    provider = GeminiProvider(api_key="test-key", model="m", timeout_s=12)
+    assert provider.client._api_client._http_options.timeout == 12000
+    # Only our own retry loop runs (no nested SDK retries).
+    assert provider.client._api_client._http_options.retry_options.attempts == 1
