@@ -46,8 +46,9 @@ The key idea: the LLM never reads the whole PDF to answer a question. We **retri
 |---|---|---|
 | 1. Load | [`rag/pdf_loader.py`](rag/pdf_loader.py) | `pypdf` extracts text per page. Unicode NFKC normalization turns math letters like `𝑛` into plain `n` so typed questions match. |
 | 2. Chunk | [`rag/chunker.py`](rag/chunker.py) | Sliding window of 650 characters with 120 of overlap. It cuts at paragraph or sentence boundaries when possible and never crosses a page, so every chunk has one exact page number. |
+| 2b. Filter | [`rag/references.py`](rag/references.py) | Drops bibliography blocks, which repeat every topic word but answer nothing. They're recognised by their density of citation signals: years in brackets, "et al.", ISBN, numbered entries. |
 | 3. Embed | [`rag/embedder.py`](rag/embedder.py) | The local `all-MiniLM-L6-v2` model turns text into unit-length vectors, where similar meaning gives similar direction. |
-| 4. Store and search | [`rag/vector_store.py`](rag/vector_store.py) | A NumPy matrix of vectors. Search is one matrix-vector product (cosine similarity). Multi-query search merges results round-robin. |
+| 4. Store and search | [`rag/vector_store.py`](rag/vector_store.py), [`rag/bm25.py`](rag/bm25.py) | **Hybrid search.** A NumPy matrix of vectors (cosine similarity is one matrix-vector product) plus a from-scratch BM25 keyword index. Each query ranks the chunks two ways, by meaning and by meaning + exact words, and all rankings merge round-robin. |
 | 5. Calibrate | [`rag/calibration.py`](rag/calibration.py) | At ingest time, measures this index's "noise floor" (how similar 20 unrelated questions look) and sets the relevance threshold just above it. |
 | 6. Route | [`rag/conversation.py`](rag/conversation.py) | One LLM call returns JSON: intent (chat, summary or question), the user's language, and a standalone search query. Keyword rules take over if that call fails. |
 | 7. Prompt | [`rag/prompts.py`](rag/prompts.py) | Numbered sources with file and page. Rules: answer from the sources, cite them, say which part is missing, never add outside facts. |
@@ -84,6 +85,26 @@ How the merging strategy was chosen (all measured with `python -m rag.retrieval_
 | Max score over both queries | 92% | 90% | Rewrites score higher everywhere and drown out precise matches |
 | Reciprocal Rank Fusion | 100% | 100% | Rewards agreement, so it failed live when the original query was vague |
 | **Round-robin (used)** | **100%** | **100%** | Each phrasing keeps its own best matches |
+
+### Better search: hybrid keywords + embeddings, minus the bibliography
+
+Embeddings match *meaning* but are fuzzy about exact words, so names, numbers and rare terms like "GPT Tutor", "Bonferroni" or "1,000" can get lost. [BM25](rag/bm25.py), the classic search-engine formula (written from scratch here), rewards exactly those. And a paper's reference list repeats every topic word, so it kept taking top-4 slots while answering nothing.
+
+| Setup | Paper MRR / hit@1 (raw · rewritten) | Sample MRR / hit@1 (raw · rewritten) |
+|---|---|---|
+| Embeddings only, references kept | 0.73 / 50% · 0.79 / 67% | 0.95 / 90% · 0.80 / 60% |
+| Hybrid ranking only (cosine + 0.15 × BM25) | 0.80 / 67% · – | 0.95 / 90% · – |
+| **Hybrid + plain ranking interleaved, references skipped (used)** | **0.82 / 67% · 0.86 / 75%** | **0.95 / 90% · 0.83 / 70%** |
+| Cross-encoder reranker over the top 20 | 0.82 / 75% (hit@4 **92%**) · – | 0.93 / 90% · – |
+
+hit@4 stays at 100% in the chosen setup. Four lessons came out of it:
+
+- **Keep the plain ranking next to the hybrid one.** With hybrid ranking alone, the vague *"What method does the paper propose?"* lost its best passage to chunks that merely contain "method" and "paper", and fell below the relevance threshold. Each query now contributes both rankings to the round-robin, so its best semantic match is never pushed out.
+- **The BM25 weight matters less than that.** 0.1–0.15 was best on raw questions. Hybrid ranking alone lost hit@4 from 0.2 upwards, but the interleaved version gives the same results from 0.15 to 0.3.
+- **The reranker wasn't adopted.** `ms-marco-MiniLM` raised hit@1 but dropped *"What is the difference between GPT Base and GPT Tutor?"* entirely. It preferred passages comparing the tools' *effects* over the ones *defining* them, and it would add a 90 MB model.
+- **Bibliography detection** counts citation signals per chunk. Normal text measured 0–3 and bibliographies 4–19. Only blocks of them are dropped, and the first chunk of a block is kept because it still holds the end of the real text (10 of 112 chunks dropped in the paper, 6 of 69 in the sample).
+
+The rewritten-question numbers move a few points between runs, because the router's rewrites vary. A near-identical earlier run gave 0.76 for the paper and 0.93 for the sample. The raw-question numbers are deterministic.
 
 ## Design decisions (and the measurements behind them)
 
@@ -195,12 +216,14 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model. Re-run `ingest` after changing it. |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `650` / `120` | Chunk length and overlap in characters. Re-run `ingest` after changing them. |
 | `TOP_K` | `4` | Chunks given to the LLM per question. |
+| `KEYWORD_WEIGHT` | `0.15` | Weight of BM25 keyword matching in hybrid search. `0` = embeddings only. |
+| `SKIP_REFERENCES` | `true` | Leave bibliography chunks out of the index. Re-run `ingest` after changing it. |
 | `MIN_SCORE` | `auto` | Relevance threshold. `auto` calibrates it per index; a number overrides it. |
 
 ## Tests and evaluation
 
 ```bash
-python -m pytest                          # 128 tests, offline, no API calls (fake LLM)
+python -m pytest                          # 142 tests, offline, no API calls (fake LLM)
 RUN_LIVE=1 python -m pytest -k live       # optional: one real call to the configured provider
 python -m rag.retrieval_eval              # hit@k, MRR, scores vs. threshold, per question
 python -m rag.retrieval_eval --rewrite    # same, with questions rewritten by the LLM router
@@ -218,7 +241,9 @@ rag-bot/
 │   ├── pdf_loader.py      # PDF -> clean text per page
 │   ├── chunker.py         # pages -> overlapping chunks
 │   ├── embedder.py        # text -> unit vectors (sentence-transformers)
-│   ├── vector_store.py    # NumPy vector index: search, multi-query search, save/load
+│   ├── references.py      # drop bibliography chunks at ingest
+│   ├── bm25.py            # keyword search (BM25), from scratch
+│   ├── vector_store.py    # hybrid search (vectors + BM25), multi-query merging, save/load
 │   ├── calibration.py     # per-index relevance threshold
 │   ├── indexer.py         # PDFs -> VectorStore (the ingest path)
 │   ├── conversation.py    # router: intent, language, standalone query
@@ -239,7 +264,7 @@ rag-bot/
 
 - **Formulas lose their layout.** Plain-text extraction flattens stacked notation such as sums with limits, and superscripts like (−1)ⁿ⁺¹. Questions about *ideas* work well, but questions that depend on reading an exact formula are weaker.
 - **No OCR.** Scanned PDFs contain images, not text. They are detected and reported, but not read.
-- **Reference lists and title pages add noise.** A paper's bibliography repeats its title and topic words, so it sometimes takes one of the top-k slots.
+- **Reference skipping is a heuristic.** It's tuned on two documents: normal text had 0–3 citation signals per chunk, bibliographies 4–19. Its side effects: you can't ask about a specific reference, and an unusual citation style may slip through. Turn it off with `SKIP_REFERENCES=false`.
 - **Each message costs one extra LLM call** for routing, and a summary costs one call per ~12k characters plus one more. On Gemini's free tier, long sessions can hit the per-minute rate limit. The app retries with backoff and then shows a clear error.
 - **The router is an LLM.** Its rewrites vary slightly between runs, so `--rewrite` eval numbers move by a few points. The offline tests use the original questions and are deterministic.
 - **English-focused embeddings.** Questions in other languages work, because they're translated for search, but *documents* in other languages need a multilingual `EMBEDDING_MODEL`.
@@ -249,8 +274,7 @@ rag-bot/
 ## Future work
 
 - A provider switch in the UI (today it's chosen in `.env`)
-- Hybrid search (BM25 keywords + embeddings) and a cross-encoder reranker
-- Skip reference sections at ingest time
+- A reranker that keeps the passages *defining* a concept (the one I tried lost them; see above)
 - An answer-quality evaluation (faithfulness to the cited sources), alongside the retrieval evaluation
 
 ## Credits

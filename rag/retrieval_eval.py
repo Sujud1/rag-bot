@@ -29,7 +29,7 @@ import numpy as np
 from rag.calibration import off_topic_scores
 from rag.config import PROJECT_ROOT
 from rag.embedder import Embedder
-from rag.vector_store import VectorStore
+from rag.vector_store import KEYWORD_WEIGHT, VectorStore
 
 EVALS_DIR = PROJECT_ROOT / "evals"
 
@@ -46,6 +46,7 @@ class EvalRow:
 
 @dataclass
 class EvalReport:
+    hit1: float  # share of questions whose FIRST chunk is from a correct page
     hit_rate: float
     mrr: float
     pass_rate: float  # share of questions whose top score >= threshold
@@ -59,19 +60,25 @@ def evaluate(
     questions: list[dict],
     k: int = 4,
     rewrite: Callable[[str], str] | None = None,
+    keyword_weight: float = KEYWORD_WEIGHT,
 ) -> EvalReport:
     rows = []
     for q in questions:
         query = rewrite(q["question"]) if rewrite else q["question"]
         # Same as the chatbot: search with the rewrite AND the original words.
         queries = list(dict.fromkeys([query, q["question"]]))
-        results = store.search_many(embedder.embed_queries(queries), k=k)
+        results = store.search_many(
+            embedder.embed_queries(queries), k=k, query_texts=queries, keyword_weight=keyword_weight
+        )
         got = [r.chunk.page_num for r in results]
         rank = next((i + 1 for i, p in enumerate(got) if p in q["pages"]), None)
-        rows.append(EvalRow(q["question"], query, q["pages"], got, results[0].score, rank))
+        # The pipeline answers if ANY retrieved chunk passes the threshold.
+        top = max(r.score for r in results)
+        rows.append(EvalRow(q["question"], query, q["pages"], got, top, rank))
     n = len(rows)
     threshold = store.min_score if store.min_score is not None else 0.0
     return EvalReport(
+        hit1=sum(r.rank == 1 for r in rows) / n,
         hit_rate=sum(r.rank is not None for r in rows) / n,
         mrr=sum(1 / r.rank for r in rows if r.rank) / n,
         pass_rate=sum(r.top_score >= threshold for r in rows) / n,
@@ -119,6 +126,9 @@ if __name__ == "__main__":
     parser.add_argument("-k", type=int, default=4)
     parser.add_argument("--rewrite", action="store_true", help="rewrite questions with the LLM router (uses the API)")
     parser.add_argument("--model", help="embedding model to evaluate (default: the configured one)")
+    parser.add_argument("--keyword-weight", type=float, default=KEYWORD_WEIGHT,
+                        help=f"BM25 weight in hybrid search (0 = embeddings only; default {KEYWORD_WEIGHT})")
+    parser.add_argument("--keep-references", action="store_true", help="don't drop bibliography chunks")
     args = parser.parse_args()
 
     from rag.config import load_settings
@@ -126,11 +136,13 @@ if __name__ == "__main__":
     embedder = Embedder(args.model or load_settings().embedding_model)
     specs = [load_eval(f) for f in args.files] if args.files else available_evals()
     for spec in specs:
-        store = build_index([spec["pdf_path"]], embedder)
+        store = build_index([spec["pdf_path"]], embedder, skip_references=not args.keep_references)
         rewrite = _router_rewriter(store) if args.rewrite else None
-        report = evaluate(store, embedder, spec["questions"], k=args.k, rewrite=rewrite)
+        report = evaluate(store, embedder, spec["questions"], k=args.k, rewrite=rewrite,
+                          keyword_weight=args.keyword_weight)
 
-        print(f"\n=== {spec['pdf']}  ({len(store)} chunks, model {embedder.model_name})")
+        print(f"\n=== {spec['pdf']}  ({len(store)} chunks, {store.skipped_references} reference "
+              f"chunks skipped, model {embedder.model_name}, keyword weight {args.keyword_weight})")
         for r in report.rows:
             mark = f"rank {r.rank}" if r.rank else "MISS  "
             gate = "" if r.top_score >= report.threshold else "  <- below threshold"
@@ -139,7 +151,7 @@ if __name__ == "__main__":
                 print(f"           searched: {r.query[:100]}")
         off = off_topic_scores(store.vectors, embedder)
         on = [r.top_score for r in report.rows]
-        print(f"hit@{args.k}: {report.hit_rate:.0%}   MRR: {report.mrr:.2f}   "
+        print(f"hit@1: {report.hit1:.0%}   hit@{args.k}: {report.hit_rate:.0%}   MRR: {report.mrr:.2f}   "
               f"pass@threshold: {report.pass_rate:.0%}")
         print(f"calibrated threshold {report.threshold:.3f} | on-topic top-1: min {min(on):.2f}, "
               f"median {np.median(on):.2f} | off-topic top-1: max {off.max():.2f}, median {np.median(off):.2f}")

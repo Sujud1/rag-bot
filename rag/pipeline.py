@@ -94,7 +94,9 @@ class RAGPipeline:
     def ingest(self, pdf_paths: list[str | Path], save: bool = True) -> int:
         """Index the PDFs (replacing any previous index). Returns #chunks."""
         s = self.settings
-        self.store = build_index(pdf_paths, self.embedder, s.chunk_size, s.chunk_overlap)
+        self.store = build_index(
+            pdf_paths, self.embedder, s.chunk_size, s.chunk_overlap, s.skip_references
+        )
         self._partial_summaries = None
         if save:
             self.store.save(s.index_dir)
@@ -130,10 +132,16 @@ class RAGPipeline:
 
     # ---------- QUERY ----------
     def retrieve(self, *queries: str) -> list[SearchResult]:
-        """Top-k chunks for one or more phrasings of the same question."""
+        """Top-k chunks for one or more phrasings of the same question
+        (hybrid: embeddings + BM25 keywords, see VectorStore.search_many)."""
         store = self._require_index()
         unique = list(dict.fromkeys(q.strip() for q in queries if q and q.strip()))
-        return store.search_many(self.embedder.embed_queries(unique), k=self.settings.top_k)
+        return store.search_many(
+            self.embedder.embed_queries(unique),
+            k=self.settings.top_k,
+            query_texts=unique,
+            keyword_weight=self.settings.keyword_weight,
+        )
 
     def ask(self, message: str, history: list[Turn] | None = None) -> Answer:
         """Answer one chat message, using earlier turns to understand it."""

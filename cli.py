@@ -65,7 +65,9 @@ def cmd_ingest(pipeline: RAGPipeline, args) -> None:
     paths = expand_paths(args.paths)
     print(f"Indexing {len(paths)} PDF(s)...")
     n = pipeline.ingest(paths)
-    print(f"Done: {n} chunks saved to {pipeline.settings.index_dir}")
+    skipped = pipeline.store.skipped_references
+    note = f" ({skipped} bibliography chunks skipped)" if skipped else ""
+    print(f"Done: {n} chunks saved to {pipeline.settings.index_dir}{note}")
 
 
 def cmd_ask(pipeline: RAGPipeline, args) -> None:

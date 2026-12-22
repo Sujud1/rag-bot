@@ -15,7 +15,13 @@ from pathlib import Path
 
 import numpy as np
 
+from rag.bm25 import BM25
 from rag.chunker import Chunk
+
+# Weight of the keyword (BM25) score next to the cosine similarity. BM25 is
+# scaled to 0-1 per query first. Measured on both evals: 0.1-0.15 is best;
+# from 0.2 up, keyword matches start pushing correct chunks out of the top 4.
+KEYWORD_WEIGHT = 0.15
 
 VECTORS_FILE = "vectors.npy"
 CHUNKS_FILE = "chunks.json"
@@ -37,6 +43,8 @@ class VectorStore:
         self.chunks: list[Chunk] = []
         # Relevance threshold calibrated for this index (see calibration.py).
         self.min_score: float | None = None
+        self._bm25: BM25 | None = None  # keyword index, built on first use
+        self.skipped_references = 0  # bibliography chunks left out at ingest
 
     def __len__(self) -> int:
         return len(self.chunks)
@@ -50,6 +58,7 @@ class VectorStore:
             raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
         self.vectors = np.vstack([self.vectors, vectors])
         self.chunks.extend(chunks)
+        self._bm25 = None  # rebuilt lazily for the new chunks
 
     def search(self, query_vector: np.ndarray, k: int = 4) -> list[SearchResult]:
         """Return the k chunks most similar to the query, best first."""
@@ -67,8 +76,30 @@ class VectorStore:
         top = top[np.argsort(-scores[top])]
         return [SearchResult(self.chunks[i], float(scores[i])) for i in top]
 
-    def search_many(self, query_vectors: np.ndarray, k: int = 4) -> list[SearchResult]:
-        """Multi-query search, merged round-robin.
+    def keyword_scores(self, query: str) -> np.ndarray:
+        """BM25 score of every chunk for this query, scaled so the best is 1."""
+        if self._bm25 is None:
+            self._bm25 = BM25([c.text for c in self.chunks])
+        scores = self._bm25.scores(query)
+        top = scores.max() if len(scores) else 0.0
+        return scores / top if top > 0 else scores
+
+    def search_many(
+        self,
+        query_vectors: np.ndarray,
+        k: int = 4,
+        query_texts: list[str] | None = None,
+        keyword_weight: float = KEYWORD_WEIGHT,
+    ) -> list[SearchResult]:
+        """Multi-query HYBRID search, merged round-robin.
+
+        Hybrid: if query_texts are given (one per vector), each query gets
+        TWO rankings in the round-robin: cosine + keyword_weight * BM25 (so
+        exact words - names, numbers, rare terms - count), and plain cosine.
+        Keeping the plain ranking guarantees the best semantic match is never
+        pushed out by keyword hits: with hybrid ranking alone, the vague "What
+        method does the paper propose?" lost its best passage to chunks that
+        merely contain "method" and "paper" (measured: MRR 0.80 vs 0.82).
 
         Used with [rewritten question, original question]: take query 1's
         best chunk, then query 2's best, then query 1's 2nd best, ... skipping
@@ -79,14 +110,22 @@ class VectorStore:
         - Reciprocal Rank Fusion fails the other way: it rewards agreement, so
           a chunk ranked 1st by a good rewrite but 50th by a vague original
           loses to mediocre chunks both rank ~5th. (Both measured on our evals.)
-        The returned score is the chunk's best cosine similarity, so the
-        relevance threshold keeps its meaning.
+        The returned score is the chunk's best COSINE similarity (not the
+        hybrid score), so the calibrated relevance threshold keeps its meaning.
         """
         query_vectors = np.atleast_2d(np.asarray(query_vectors, dtype=np.float32))
         if len(self) == 0 or k <= 0 or query_vectors.shape[0] == 0:
             return []
         scores = self.vectors @ query_vectors.T  # (n_chunks, n_queries)
-        rankings = [np.argsort(-col) for col in scores.T]  # best first, per query
+        hybrid = query_texts is not None and keyword_weight > 0
+        if hybrid and len(query_texts) != scores.shape[1]:
+            raise ValueError(f"{len(query_texts)} query texts for {scores.shape[1]} vectors")
+        rankings = []  # each: chunk indices, best first
+        for j, col in enumerate(scores.T):
+            if hybrid:
+                mixed = col + keyword_weight * self.keyword_scores(query_texts[j])
+                rankings.append(np.argsort(-mixed))
+            rankings.append(np.argsort(-col))
         best = scores.max(axis=1)
         picked: list[int] = []
         k = min(k, len(self))

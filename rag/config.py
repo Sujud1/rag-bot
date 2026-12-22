@@ -29,6 +29,10 @@ class Settings:
     chunk_size: int = 650
     chunk_overlap: int = 120
     top_k: int = 4
+    # Hybrid search: weight of BM25 keyword matching next to embeddings (0 = off).
+    keyword_weight: float = 0.15
+    # Leave bibliography chunks out of the index (see references.py).
+    skip_references: bool = True
     # Chunks scoring below this cosine similarity are treated as irrelevant.
     # None = "auto": use the threshold calibrated for each index at ingest
     # time (see calibration.py). A number here overrides it everywhere.
@@ -47,6 +51,12 @@ def _optional_float(value: str | None) -> float | None:
     return float(value)
 
 
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
 def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
     # Real environment variables win over .env (override=False), which is
     # the usual convention: handy for CI or a one-off `set TOP_K=8`.
@@ -63,6 +73,8 @@ def load_settings(env_file: str | Path = PROJECT_ROOT / ".env") -> Settings:
         chunk_size=int(os.getenv("CHUNK_SIZE", d.chunk_size)),
         chunk_overlap=int(os.getenv("CHUNK_OVERLAP", d.chunk_overlap)),
         top_k=int(os.getenv("TOP_K", d.top_k)),
+        keyword_weight=float(os.getenv("KEYWORD_WEIGHT", d.keyword_weight)),
+        skip_references=_bool(os.getenv("SKIP_REFERENCES"), d.skip_references),
         min_score=_optional_float(os.getenv("MIN_SCORE")),
         index_dir=Path(os.getenv("INDEX_DIR", d.index_dir)),
     )
