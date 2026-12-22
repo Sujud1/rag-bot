@@ -1,0 +1,73 @@
+# Runs the test suite on every push and pull request.
+# No API key is needed: every LLM call in the tests goes to a fake LLM
+# (tests/conftest.py), and the optional live tests skip unless RUN_LIVE=1.
+name: tests
+
+on:
+  push:
+    branches-ignore: [badges]  # that branch only holds the coverage badge
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies (CPU-only PyTorch keeps the download small)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pytest-cov "genbadge[coverage]"
+
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('rag/embedder.py') }}
+
+      - name: Run tests with coverage
+        run: python -m pytest -q --cov=rag --cov=cli --cov=app --cov-report=term --cov-report=xml
+
+      - name: Make coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: genbadge coverage -i coverage.xml -o coverage.svg
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: coverage-badge
+          path: coverage.svg
+
+  # Publishes the badge to the `badges` branch, which the README links to.
+  # A separate job, so only this small step gets write access.
+  badge:
+    needs: pytest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-badge
+      - name: Push badge to the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q badges && mv coverage.svg badges/ && cd badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b badges
+          git add coverage.svg
+          git commit -q -m "Update coverage badge"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" badges

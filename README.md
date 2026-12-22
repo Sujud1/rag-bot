@@ -1,5 +1,8 @@
 # PDF RAG Chatbot
 
+[![tests](https://github.com/Sujud1/rag-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Sujud1/rag-bot/actions/workflows/tests.yml)
+[![coverage](https://raw.githubusercontent.com/Sujud1/rag-bot/badges/coverage.svg)](https://github.com/Sujud1/rag-bot/actions/workflows/tests.yml)
+
 Chat with your PDF files: ask questions, ask follow-ups, or ask for a summary, in any language. You get answers **grounded in the documents, with page citations**.
 It's a Retrieval-Augmented Generation (RAG) pipeline built **from scratch in Python** (no LangChain or LlamaIndex), so every stage is visible, tested and explained in the code.
 
@@ -298,6 +301,13 @@ The tests cover chunking edge cases, vector search against a brute-force referen
 | Paper | 12/12 | 96–98% | 11/12 | 85–90% |
 
 Every eval question also scores above its index's calibrated relevance threshold (pass@threshold 100%), and the 20 unrelated calibration questions all score below it.
+
+**Continuous integration.** [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs the whole suite on every push and pull request, using CPU-only PyTorch, a cached embedding model and Python 3.13. CI needs **no API key**, because every LLM call in the tests goes to a fake LLM (`tests/conftest.py`). On `main`, the workflow measures coverage with `pytest-cov`, turns it into an SVG with `genbadge` and publishes it to the `badges` branch, which the coverage badge above reads. No third-party coverage service is involved. To measure coverage locally:
+
+```bash
+pip install pytest-cov
+python -m pytest --cov=rag --cov=cli --cov=app      # about 88%
+```
 
 The paper's eval ([`evals/bastani_questions.json`](evals/bastani_questions.json)) runs only if you add the paper yourself, because its license doesn't allow redistribution here. Download it from [doi.org/10.1073/pnas.2422633122](https://doi.org/10.1073/pnas.2422633122) and save it as `data/bastani-2025.pdf`.
 
