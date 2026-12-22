@@ -26,3 +26,8 @@ Thumbs.db
 
 # Local Claude Code settings
 .claude/
+
+# Coverage output
+.coverage
+coverage.xml
+htmlcov/
