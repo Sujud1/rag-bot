@@ -1,7 +1,8 @@
 """Factory: build the configured LLM provider from Settings.
 
-To add Claude later: write rag/llm/claude.py with a `ClaudeProvider(LLMProvider)`
-class (using the `anthropic` SDK), then add a branch here. Nothing else changes.
+Every provider implements the same LLMProvider interface (Strategy pattern),
+so the rest of the code never knows which one it is talking to. Adding a
+provider = one new file in rag/llm/ plus one branch here.
 """
 
 from __future__ import annotations
@@ -17,7 +18,14 @@ def get_provider(settings: Settings) -> LLMProvider:
         from rag.llm.gemini import GeminiProvider
 
         return GeminiProvider(api_key=settings.gemini_api_key, model=settings.gemini_model)
+    if settings.llm_provider in {"claude", "anthropic"}:
+        from rag.llm.claude import ClaudeProvider
+
+        return ClaudeProvider(
+            api_key=settings.anthropic_api_key,
+            model=settings.claude_model,
+            effort=settings.claude_effort,
+        )
     raise LLMError(
-        f"Unknown LLM_PROVIDER '{settings.llm_provider}'. Supported: gemini. "
-        "(See rag/llm/__init__.py for how to add another provider.)"
+        f"Unknown LLM_PROVIDER '{settings.llm_provider}'. Supported: gemini, claude."
     )

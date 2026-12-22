@@ -35,7 +35,7 @@ flowchart LR
         S --> F{Beats the<br/>threshold?}
         F -- no --> N["Not found<br/>(no answer call)"]
         F -- yes --> P[Grounded prompt:<br/>numbered sources + question]
-        P --> L[LLM: Gemini]
+        P --> L[LLM: Gemini or Claude]
         L --> ANS[Answer in the user's<br/>language, with citations]
     end
 ```
@@ -52,7 +52,7 @@ The key idea: the LLM never reads the whole PDF to answer a question. We **retri
 | 6. Route | [`rag/conversation.py`](rag/conversation.py) | One LLM call returns JSON: intent (chat, summary or question), the user's language, and a standalone search query. Keyword rules take over if that call fails. |
 | 7. Prompt | [`rag/prompts.py`](rag/prompts.py) | Numbered sources with file and page. Rules: answer from the sources, cite them, say which part is missing, never add outside facts. |
 | 8. Summarize | [`rag/summarizer.py`](rag/summarizer.py) | Map step: summarize groups of about 12k characters in reading order, keeping `[p. N]` citations. Reduce step: combine them in the user's language. |
-| 9. Generate | [`rag/llm/`](rag/llm/) | An abstract `LLMProvider` interface. The `GeminiProvider` retries rate limits and overloads with exponential backoff. |
+| 9. Generate | [`rag/llm/`](rag/llm/) | An abstract `LLMProvider` interface with two implementations. `GeminiProvider` retries rate limits and overloads with its own exponential backoff. `ClaudeProvider` leaves retries to the Anthropic SDK and handles refusals with a server-side fallback model. |
 | Glue | [`rag/pipeline.py`](rag/pipeline.py) | `RAGPipeline.ingest()` and `RAGPipeline.ask(message, history)`. The CLI and web app are thin layers over this class. |
 
 ## Debugging a real paper: what went wrong and what fixed it
@@ -103,11 +103,11 @@ How the merging strategy was chosen (all measured with `python -m rag.retrieval_
 - **Questions are translated for search, not the index.** The router writes the search query in the documents' language, so an English index answers Hebrew questions without a 470 MB multilingual model.
 - **Retrieval is evaluated separately from generation.** If the right chunk isn't retrieved, no LLM can fix it. [`evals/`](evals/) holds labelled questions for both documents.
 - **Brute-force search instead of a vector database.** It's exact, has no extra dependencies, and is instant for thousands of chunks (O(n·d)). At millions of chunks you'd switch to FAISS or HNSW.
-- **Provider abstraction (Strategy pattern).** The pipeline only knows `generate(system, prompt)`. Adding Claude means one new class in `rag/llm/`.
+- **Provider abstraction (Strategy pattern).** The pipeline only knows `generate(system, prompt, json_mode)`. Claude was added as one new class ([`rag/llm/claude.py`](rag/llm/claude.py)) plus one branch in the factory, and no other file changed. Switch with `LLM_PROVIDER=claude`.
 
 ## Quick start
 
-Requirements: Python 3.11+ (developed on 3.13) and a free [Gemini API key](https://aistudio.google.com/apikey).
+Requirements: Python 3.11+ (developed on 3.13), plus either a free [Gemini API key](https://aistudio.google.com/apikey) or Claude access (run `ant auth login`, or use an API key from [platform.claude.com](https://platform.claude.com)).
 
 ```bash
 git clone https://github.com/Sujud1/rag-bot.git
@@ -129,7 +129,8 @@ Install and configure:
 ```bash
 pip install -r requirements.txt      # a few minutes: includes PyTorch
 cp .env.example .env                 # Windows: copy .env.example .env
-# then edit .env and set GEMINI_API_KEY=...
+# then edit .env: set GEMINI_API_KEY=...
+# or, for Claude: LLM_PROVIDER=claude, then `ant auth login` (or set ANTHROPIC_API_KEY)
 ```
 
 ### Command line
@@ -185,8 +186,12 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `LLM_PROVIDER` | `gemini` | `gemini` or `claude`. |
 | `GEMINI_API_KEY` | (none) | Your key. `.env` is git-ignored, so it never reaches GitHub. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Any model your key can use. |
+| `ANTHROPIC_API_KEY` | (none) | Optional: `ant auth login` works without a key. |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Any Claude model ID. |
+| `CLAUDE_EFFORT` | `medium` | How hard Claude thinks: `low`, `medium` or `high`. |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model. Re-run `ingest` after changing it. |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `650` / `120` | Chunk length and overlap in characters. Re-run `ingest` after changing them. |
 | `TOP_K` | `4` | Chunks given to the LLM per question. |
@@ -195,8 +200,8 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 ## Tests and evaluation
 
 ```bash
-python -m pytest                          # 116 tests, offline, no API calls (fake LLM)
-RUN_LIVE=1 python -m pytest -k live       # optional: one real Gemini call
+python -m pytest                          # 128 tests, offline, no API calls (fake LLM)
+RUN_LIVE=1 python -m pytest -k live       # optional: one real call to the configured provider
 python -m rag.retrieval_eval              # hit@k, MRR, scores vs. threshold, per question
 python -m rag.retrieval_eval --rewrite    # same, with questions rewritten by the LLM router
 ```
@@ -222,7 +227,7 @@ rag-bot/
 │   ├── pipeline.py        # RAGPipeline: ingest() and ask()
 │   ├── retrieval_eval.py  # hit@k / MRR / threshold evaluation
 │   ├── config.py          # settings from .env
-│   └── llm/               # LLMProvider interface + Gemini implementation
+│   └── llm/               # LLMProvider interface + Gemini and Claude implementations
 ├── cli.py                 # terminal interface
 ├── app.py                 # Streamlit web interface
 ├── evals/                 # labelled retrieval questions per document
@@ -243,7 +248,7 @@ rag-bot/
 
 ## Future work
 
-- A `ClaudeProvider` (the interface is ready for it), plus a provider switch in the UI
+- A provider switch in the UI (today it's chosen in `.env`)
 - Hybrid search (BM25 keywords + embeddings) and a cross-encoder reranker
 - Skip reference sections at ingest time
 - An answer-quality evaluation (faithfulness to the cited sources), alongside the retrieval evaluation
@@ -253,7 +258,7 @@ rag-bot/
 - **Sample document:** [`data/sample.pdf`](data/sample.pdf) is the Wikipedia article ["Inclusion–exclusion principle"](https://en.wikipedia.org/w/index.php?title=Inclusion%E2%80%93exclusion_principle&oldid=1382313055) (revision 1382313055), by Wikipedia contributors, saved as a PDF without modification. It is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and the article also incorporates material from PlanetMath under CC BY-SA. The MIT license below does **not** apply to this file.
 - **Evaluation paper (not included):** H. Bastani, O. Bastani, A. Sungu, H. Ge, Ö. Kabakcı, R. Mariman, "Generative AI without guardrails can harm learning: Evidence from high school mathematics," *PNAS* 122 (2025) e2422633122, CC BY-NC-ND 4.0.
 - **Embedding model:** [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (Apache 2.0).
-- **LLM:** Google Gemini via the [`google-genai`](https://pypi.org/project/google-genai/) SDK.
+- **LLMs:** Google Gemini via the [`google-genai`](https://pypi.org/project/google-genai/) SDK, and Anthropic Claude via the [`anthropic`](https://pypi.org/project/anthropic/) SDK.
 
 ## License
 

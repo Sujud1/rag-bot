@@ -120,7 +120,7 @@ with st.sidebar:
     st.header("⚙️ Retrieval")
     top_k = st.slider("Chunks per question (top-k)", 1, 10, pipeline.settings.top_k)
     pipeline.settings = dataclasses.replace(pipeline.settings, top_k=top_k)
-    st.caption(f"LLM: {pipeline.settings.llm_provider} / {pipeline.settings.gemini_model}")
+    st.caption(f"LLM: {pipeline.settings.llm_provider} / {pipeline.settings.llm_model}")
 
     if st.button("Clear chat", use_container_width=True):
         st.session_state.messages = []

@@ -4,8 +4,9 @@ pypdf>=5.0
 numpy>=2.0
 # Local embedding model (pulls in PyTorch - large download)
 sentence-transformers>=3.0
-# LLM provider SDK
+# LLM provider SDKs (Gemini and Claude)
 google-genai>=1.0
+anthropic>=2.24
 # Load settings/secrets from .env
 python-dotenv>=1.0
 # Web UI
