@@ -3,7 +3,7 @@
 Chat with your PDF files: ask questions, ask follow-ups, or ask for a summary, in any language. You get answers **grounded in the documents, with page citations**.
 It's a Retrieval-Augmented Generation (RAG) pipeline built **from scratch in Python** (no LangChain or LlamaIndex), so every stage is visible, tested and explained in the code.
 
-![Streamlit app answering a question about the sample PDF, with the cited source passage expanded](docs/screenshot.png)
+![Streamlit app: a cited answer about the sample PDF, followed by the automatic answer check, which lists each claim with its verdict](docs/screenshot.png)
 
 ## What it does
 
@@ -13,6 +13,9 @@ It's a Retrieval-Augmented Generation (RAG) pipeline built **from scratch in Pyt
 - **Holds a conversation.** Follow-ups like "and why did that happen?" are understood from the chat history, and greetings get a friendly reply.
 - **Answers in your language.** Ask in Hebrew about an English paper and you get a Hebrew answer, still cited from the English source.
 - **Says "I couldn't find that"** instead of making things up, including for general-knowledge questions the documents don't cover.
+- **Checks its own answers (optional).** Each claim is compared with the passage it cites and labelled supported, partial or unsupported.
+- **Hybrid search.** Embeddings for meaning plus BM25 for exact words, with bibliography pages filtered out, all measured with hit@k and MRR evals.
+- **Two LLM providers:** Gemini (free tier) or Claude, switched with one setting.
 - **Two interfaces:** a terminal CLI (with `search` and `inspect` debugging commands) and a Streamlit web app with PDF upload.
 
 ## How RAG works here
@@ -22,21 +25,23 @@ flowchart LR
     subgraph INGEST["Ingest (once per set of PDFs)"]
         A[PDF files] --> B[Extract text<br/>per page]
         B --> C[Split into<br/>overlapping chunks]
-        C --> D[Embed each chunk<br/>→ 384-dim vector]
-        D --> E[(Vector index<br/>+ calibrated threshold)]
+        C --> X[Drop bibliography<br/>chunks]
+        X --> D[Embed each chunk<br/>→ 384-dim vector]
+        D --> E[(Vector + BM25 index<br/>+ calibrated threshold)]
     end
     subgraph QUERY["Every message"]
         M[Message +<br/>chat history] --> R{Router<br/>LLM call}
         R -- greeting --> G[Friendly reply]
         R -- summary --> SM[Summarize groups of chunks,<br/>then combine → cited by page]
         R -- question --> RW[Standalone query<br/>in the documents' language]
-        RW --> S[Search with rewrite + original,<br/>merge round-robin → top-k]
+        RW --> S[Hybrid search with rewrite + original,<br/>merge round-robin → top-k]
         E --> S
         S --> F{Beats the<br/>threshold?}
         F -- no --> N["Not found<br/>(no answer call)"]
         F -- yes --> P[Grounded prompt:<br/>numbered sources + question]
         P --> L[LLM: Gemini or Claude]
         L --> ANS[Answer in the user's<br/>language, with citations]
+        ANS -.-> CK[Optional check:<br/>judge each claim vs. its source]
     end
 ```
 
@@ -236,7 +241,11 @@ python cli.py inspect data/sample.pdf --page 1      # the text extracted from a 
 streamlit run app.py
 ```
 
-Open http://localhost:8501, then upload PDFs (or click **Use sample PDF**) and chat. Click **Sources** under an answer to see the exact passages it was based on.
+Open http://localhost:8501, then upload PDFs (or click **Use sample PDF**) and chat. Click **Sources** under an answer to see the exact passages it was based on. Switch on **Check answers automatically** in the sidebar to have every claim verified.
+
+Follow-up questions are understood from the conversation:
+
+![A question, then the follow-up "and how many are there?", answered with citations](docs/screenshot-conversation.png)
 
 ## Configuration
 
