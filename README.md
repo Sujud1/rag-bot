@@ -273,7 +273,7 @@ All settings are read from `.env` (see [`.env.example`](.env.example)):
 ## Tests and evaluation
 
 ```bash
-python -m pytest                          # 164 tests, offline, no API calls (fake LLM)
+python -m pytest                          # 165 tests, offline, no API calls (fake LLM)
 RUN_LIVE=1 python -m pytest -k live       # optional: one real call to the configured provider
 python -m rag.retrieval_eval              # hit@k, MRR, scores vs. threshold, per question
 python -m rag.retrieval_eval --rewrite    # same, with questions rewritten by the LLM router

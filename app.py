@@ -19,6 +19,7 @@ from rag.conversation import Turn
 from rag.embedder import Embedder
 from rag.llm import LLMError
 from rag.pipeline import Answer, RAGPipeline
+from rag.vector_store import KEYWORD_WEIGHT
 
 SAMPLE_PDF = PROJECT_ROOT / "data" / "sample.pdf"
 
@@ -136,18 +137,36 @@ with st.sidebar:
         files = sorted({c.source for c in store.chunks})
         st.success(f"{len(store)} chunks from {len(files)} file(s)")
         st.caption(", ".join(files))
+        if store.skipped_references:
+            st.caption(f"{store.skipped_references} bibliography chunks left out of the index")
     else:
         st.info("No documents indexed yet.")
 
     st.header("⚙️ Retrieval")
     top_k = st.slider("Chunks per question (top-k)", 1, 10, pipeline.settings.top_k)
+    default_weight = pipeline.settings.keyword_weight or KEYWORD_WEIGHT
+    hybrid = st.toggle(
+        "Hybrid search (meaning + keywords)",
+        value=pipeline.settings.keyword_weight > 0,
+        help="Ranks passages by embedding similarity AND by BM25 keyword matches, so exact "
+        "names, numbers and rare terms count. Off = embeddings only.",
+    )
+    weight = (
+        st.slider("Keyword (BM25) weight", 0.05, 0.5, default_weight, step=0.05,
+                  help="0.15 measured best on the evals.")
+        if hybrid else 0.0
+    )
+
+    st.header("🔎 Answers")
     check = st.toggle(
         "Check answers automatically",
         value=pipeline.settings.check_answers,
         help="After each answer, an LLM judge checks every claim against the cited passages "
         "(one extra LLM call per answer).",
     )
-    pipeline.settings = dataclasses.replace(pipeline.settings, top_k=top_k, check_answers=check)
+    pipeline.settings = dataclasses.replace(
+        pipeline.settings, top_k=top_k, keyword_weight=weight, check_answers=check
+    )
     st.caption(f"LLM: {pipeline.settings.llm_provider} / {pipeline.settings.llm_model}")
 
     if st.button("Clear chat", use_container_width=True):

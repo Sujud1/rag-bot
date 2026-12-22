@@ -22,6 +22,10 @@ def start(tmp_path, monkeypatch):
     return start
 
 
+def toggle(at, label):
+    return next(t for t in at.toggle if t.label == label)
+
+
 def use_sample(at):
     next(b for b in at.button if b.label == "Use sample PDF").click().run()
     assert not at.exception
@@ -71,8 +75,24 @@ def test_answer_check_toggle_shows_verdicts(start):
                   verdicts=["supported", "unsupported"])
     at, _ = start(llm)
     use_sample(at)
-    at.toggle[0].set_value(True).run()
+    toggle(at, "Check answers automatically").set_value(True).run()
     at.chat_input[0].set_value("What is a derangement?").run()
     assert not at.exception
     assert "judge" in llm.roles()
     assert any("1/2 claims supported" in w.value for w in at.warning)
+
+
+def test_sidebar_shows_hybrid_search_and_answer_check(start):
+    at, llm = start()
+    use_sample(at)
+    labels = [t.label for t in at.toggle]
+    assert "Hybrid search (meaning + keywords)" in labels
+    assert "Check answers automatically" in labels
+    assert any("bibliography chunks left out" in c.value for c in at.caption)
+    weight = next(s for s in at.slider if s.label == "Keyword (BM25) weight")
+    assert weight.value == pytest.approx(0.15)
+
+    toggle(at, "Hybrid search (meaning + keywords)").set_value(False).run()
+    assert not any(s.label == "Keyword (BM25) weight" for s in at.slider)
+    at.chat_input[0].set_value("What is a derangement?").run()
+    assert not at.exception
